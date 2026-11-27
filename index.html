@@ -45,60 +45,87 @@ button:disabled{opacity:.65;cursor:wait}
   const passwordField = document.getElementById("password");
   const button = document.getElementById("unlockButton");
   const status = document.getElementById("status");
+  // Bind the cached key to this encrypted revision, so changed passwords invalidate it.
+  const cacheName = "kyotoTripUnlock:" + location.pathname;
+  const revision = Array.from(salt).join(",") + ":" + Array.from(tag).join(",");
+  const fromBase64 = value => Uint8Array.from(atob(value), c => c.charCodeAt(0));
+  const clearCache = () => { try { sessionStorage.removeItem(cacheName); } catch (_) {} };
+  let busy = false;
 
-  const fromBase64 = value => {
-    const binary = atob(value);
-    return Uint8Array.from(binary, c => c.charCodeAt(0));
+  const decryptPage = async key => {
+    const encryptedBytes = fromBase64(payload);
+    const data = new Uint8Array(encryptedBytes.length + tag.length);
+    data.set(encryptedBytes);
+    data.set(tag, encryptedBytes.length);
+    const clear = await crypto.subtle.decrypt({name:"AES-GCM", iv, tagLength:128}, key, data);
+    return new TextDecoder("utf-8", {fatal:true}).decode(clear);
+  };
+  const showPage = page => {
+    passwordField.value = "";
+    document.open();
+    document.write(page);
+    document.close();
+  };
+  const setBusy = value => {
+    busy = value;
+    button.disabled = value;
+    button.textContent = value ? "正在解鎖…" : "解鎖行程";
   };
 
   form.addEventListener("submit", async event => {
     event.preventDefault();
+    if (busy) return;
     if (!window.crypto || !window.crypto.subtle) {
-      status.textContent = "此預覽環境不支援安全解密。請下載檔案後用 Safari、Chrome 或 Edge 開啟。";
+      status.textContent = "此預覽環境不支援安全解密。請用 Safari、Chrome 或 Edge 開啟 HTTPS 網址。";
       return;
     }
-
-    button.disabled = true;
-    button.textContent = "正在解鎖…";
+    setBusy(true);
     status.textContent = "";
-
     try {
-      const keyMaterial = await crypto.subtle.importKey(
-        "raw",
-        new TextEncoder().encode(passwordField.value),
-        "PBKDF2",
-        false,
-        ["deriveKey"]
+      const material = await crypto.subtle.importKey(
+        "raw", new TextEncoder().encode(passwordField.value), "PBKDF2", false, ["deriveKey"]
       );
+      passwordField.value = "";
       const key = await crypto.subtle.deriveKey(
         {name:"PBKDF2", salt, iterations, hash:"SHA-256"},
-        keyMaterial,
-        {name:"AES-GCM", length:256},
-        false,
-        ["decrypt"]
+        material, {name:"AES-GCM", length:256}, true, ["decrypt"]
       );
-      const encryptedBytes = fromBase64(payload);
-      const ciphertextAndTag = new Uint8Array(encryptedBytes.length + tag.length);
-      ciphertextAndTag.set(encryptedBytes);
-      ciphertextAndTag.set(tag, encryptedBytes.length);
-      const clearBytes = await crypto.subtle.decrypt(
-        {name:"AES-GCM", iv, tagLength:128},
-        key,
-        ciphertextAndTag
-      );
-      const page = new TextDecoder("utf-8", {fatal:true}).decode(clearBytes);
-      passwordField.value = "";
-      document.open();
-      document.write(page);
-      document.close();
+      const page = await decryptPage(key);
+      try {
+        const raw = new Uint8Array(await crypto.subtle.exportKey("raw", key));
+        sessionStorage.setItem(cacheName, JSON.stringify({
+          revision, key:btoa(String.fromCharCode(...raw))
+        }));
+      } catch (_) { /* Storage may be unavailable; manual unlocking still works. */ }
+      showPage(page);
     } catch (_) {
+      clearCache();
       status.textContent = "密碼不正確或資料無法解密，請再試一次。";
       passwordField.value = "";
+      setBusy(false);
       passwordField.focus();
-      button.disabled = false;
-      button.textContent = "解鎖行程";
     }
   });
+
+  const restore = async () => {
+    if (!window.crypto || !window.crypto.subtle) return;
+    let saved;
+    try { saved = JSON.parse(sessionStorage.getItem(cacheName)); } catch (_) { clearCache(); return; }
+    if (!saved) return;
+    if (saved.revision !== revision) { clearCache(); return; }
+    setBusy(true);
+    try {
+      const key = await crypto.subtle.importKey(
+        "raw", fromBase64(saved.key), {name:"AES-GCM"}, false, ["decrypt"]
+      );
+      showPage(await decryptPage(key));
+    } catch (_) {
+      clearCache();
+      setBusy(false);
+      status.textContent = "請重新輸入密碼以解鎖行程。";
+    }
+  };
+  restore();
 })();
 </script>
 </body>
