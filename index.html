@@ -20,8 +20,21 @@ button{width:100%;height:46px;margin-top:13px;border:0;border-radius:11px;backgr
 button:disabled{opacity:.65;cursor:wait}
 #status{min-height:22px;margin:12px 0 0;font-size:13px;color:#a13b32}
 </style>
+<script>
+try {
+  if (sessionStorage.getItem("kyotoTripUnlock:" + location.pathname)) {
+    document.documentElement.classList.add("auto-unlocking");
+  }
+} catch (_) {}
+</script>
+<style>
+.unlock-wait{display:none;color:#335d50;text-align:center;font-size:15px}
+html.auto-unlocking .card{display:none}
+html.auto-unlocking .unlock-wait{display:block}
+</style>
 </head>
 <body>
+<div class="unlock-wait" role="status" aria-live="polite">正在解鎖行程…</div>
 <main class="card">
 <div class="icon" aria-hidden="true">🔒</div>
 <h1>京都行程手冊</h1>
@@ -60,7 +73,13 @@ button:disabled{opacity:.65;cursor:wait}
     const clear = await crypto.subtle.decrypt({name:"AES-GCM", iv, tagLength:128}, key, data);
     return new TextDecoder("utf-8", {fatal:true}).decode(clear);
   };
-  const showPage = page => {
+  // Cached decryption may finish while the lock page is still being parsed.
+  // Finish loading it before replacing the document to avoid retaining its CSS.
+  const showPage = async page => {
+    if (document.readyState !== "complete") {
+      await new Promise(resolve => window.addEventListener("load", resolve, {once:true}));
+    }
+    await new Promise(resolve => setTimeout(resolve, 0));
     passwordField.value = "";
     document.open();
     document.write(page);
@@ -97,7 +116,7 @@ button:disabled{opacity:.65;cursor:wait}
           revision, key:btoa(String.fromCharCode(...raw))
         }));
       } catch (_) { /* Storage may be unavailable; manual unlocking still works. */ }
-      showPage(page);
+      await showPage(page);
     } catch (_) {
       clearCache();
       status.textContent = "密碼不正確或資料無法解密，請再試一次。";
@@ -107,21 +126,25 @@ button:disabled{opacity:.65;cursor:wait}
     }
   });
 
+  const revealForm = () => document.documentElement.classList.remove("auto-unlocking");
   const restore = async () => {
-    if (!window.crypto || !window.crypto.subtle) return;
+    if (!window.crypto || !window.crypto.subtle) { revealForm(); return; }
     let saved;
-    try { saved = JSON.parse(sessionStorage.getItem(cacheName)); } catch (_) { clearCache(); return; }
-    if (!saved) return;
-    if (saved.revision !== revision) { clearCache(); return; }
+    try { saved = JSON.parse(sessionStorage.getItem(cacheName)); }
+    catch (_) { clearCache(); revealForm(); return; }
+    if (!saved) { revealForm(); return; }
+    if (saved.revision !== revision) { clearCache(); revealForm(); return; }
+    document.documentElement.classList.add("auto-unlocking");
     setBusy(true);
     try {
       const key = await crypto.subtle.importKey(
         "raw", fromBase64(saved.key), {name:"AES-GCM"}, false, ["decrypt"]
       );
-      showPage(await decryptPage(key));
+      await showPage(await decryptPage(key));
     } catch (_) {
       clearCache();
       setBusy(false);
+      revealForm();
       status.textContent = "請重新輸入密碼以解鎖行程。";
     }
   };
